@@ -64,6 +64,10 @@ def test_core_api_handlers(db_session) -> None:
 
     risk = current_risk(db=db_session)
     assert 0.0 <= risk.snapshot.attack_probability <= 1.0
+    asset_breakdown = risk.snapshot.notes.get('asset_breakdown')
+    assert isinstance(asset_breakdown, list)
+    assert len(asset_breakdown) >= 1
+    assert abs(sum(float(item['asset_risk']) for item in asset_breakdown) - risk.snapshot.risk_value) < 1e-2
 
     alerts = get_alerts(db=db_session, limit=100, active_only=False)
     assert alerts.items is not None

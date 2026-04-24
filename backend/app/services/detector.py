@@ -288,9 +288,14 @@ class TrafficRuleDetector:
 
         dns_spike = len(dns_events)
         entropy_avg = sum(_as_number(e.get('entropy_score')) for e in dns_events) / max(1, len(dns_events))
-        repeat_ratio = float(features['repeat_ratio'])
+        dns_signatures = [e.get('request_signature') for e in dns_events if e.get('request_signature')]
+        repeated_dns = sum(count for count in Counter(dns_signatures).values() if count > 1)
+        repeat_ratio = repeated_dns / max(1, len(dns_events))
 
-        if dns_spike < dns_spike_threshold and entropy_avg < entropy_threshold and repeat_ratio < 0.3:
+        signal_spike = dns_spike >= dns_spike_threshold
+        signal_entropy = entropy_avg >= entropy_threshold
+        signal_repeat = repeat_ratio >= 0.3
+        if int(signal_spike) + int(signal_entropy) + int(signal_repeat) < 2:
             return []
 
         source = Counter(str(e.get('source_ip', '')) for e in dns_events).most_common(1)[0][0]
@@ -309,17 +314,40 @@ class TrafficRuleDetector:
         if not internal_events:
             return []
 
-        internal_bytes = sum(int(e.get('bytes', 0)) for e in internal_events)
-        entropy_avg = sum(_as_number(e.get('entropy_score')) for e in internal_events) / max(1, len(internal_events))
-        unique_dest = len({e.get('destination_ip') for e in internal_events if e.get('destination_ip')})
+        by_source_bytes: Counter[str] = Counter()
+        by_source_destinations: dict[str, set[str]] = defaultdict(set)
+        for event in internal_events:
+            source = str(event.get('source_ip', ''))
+            destination = str(event.get('destination_ip', ''))
+            payload = int(event.get('bytes', 0))
+            if source:
+                by_source_bytes[source] += payload
+                if destination:
+                    by_source_destinations[source].add(destination)
 
-        if internal_bytes < internal_bytes_threshold and entropy_avg < 3.6 and unique_dest < 8:
+        if not by_source_bytes:
             return []
 
-        source = Counter(str(e.get('source_ip', '')) for e in internal_events).most_common(1)[0][0]
-        target = Counter(str(e.get('destination_ip', '')) for e in internal_events).most_common(1)[0][0]
+        source = by_source_bytes.most_common(1)[0][0]
+        source_bytes = float(by_source_bytes[source])
+        source_unique_dest = len(by_source_destinations.get(source, set()))
+        entropy_avg = sum(_as_number(e.get('entropy_score')) for e in internal_events) / max(1, len(internal_events))
+        failed_connections = sum(int(e.get('failed_connections', 0)) for e in internal_events)
+
+        high_volume = source_bytes >= internal_bytes_threshold
+        high_entropy = entropy_avg >= 3.6
+        broad_spread = source_unique_dest >= 8
+        failure_spike = failed_connections >= int(self.thresholds.get('lateral_failed', 10))
+
+        if not high_volume or (int(high_entropy) + int(broad_spread) + int(failure_spike) < 1):
+            return []
+
+        target_counter = Counter(str(e.get('destination_ip', '')) for e in internal_events if e.get('source_ip') == source)
+        target = target_counter.most_common(1)[0][0] if target_counter else None
         confidence = _clamp01(
-            0.5 * (internal_bytes / max(1.0, internal_bytes_threshold)) + 0.3 * (entropy_avg / 3.6) + 0.2 * (unique_dest / 8.0)
+            0.5 * (source_bytes / max(1.0, internal_bytes_threshold))
+            + 0.3 * (entropy_avg / 3.6)
+            + 0.2 * (source_unique_dest / 8.0)
         )
         return [self._build_detection('internal_anomaly', confidence, source, target, features)]
 

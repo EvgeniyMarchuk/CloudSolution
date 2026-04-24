@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.event import Incident, NetworkEvent
@@ -44,8 +42,13 @@ class EventPipeline:
         logger.info('Ingested %s network events (scenario=%s)', len(event_models), scenario)
 
         incidents: list[Incident] = []
+        global_config: dict[str, Any] = {}
         if run_detection:
-            detections = self._run_detection(db, max(event.timestamp for event in events))
+            config = ConfigService.get_config(db)
+            global_config = dict(config.get('global_config', {}))
+            detector_thresholds = dict(global_config.get('detector_thresholds', {}))
+            batch_events = [self._event_to_dict(event) for event in event_models]
+            detections = self._run_detection(detector_thresholds=detector_thresholds, batch_events=batch_events)
             logger.info('Detector produced %s findings', len(detections))
             for detection in detections:
                 incident = Incident(
@@ -76,6 +79,7 @@ class EventPipeline:
         db.commit()
 
         if run_detection:
+            bayesian_config = dict(global_config.get('bayesian', {}))
             failures = aggregate_failures(
                 [
                     {
@@ -86,7 +90,15 @@ class EventPipeline:
                 ]
             )
             benign_events = max(0, len(events) - len(incidents))
-            DefenseService.apply_observations(db, failures, benign_events)
+            DefenseService.apply_observations(
+                db,
+                failures,
+                benign_events,
+                decay_factor=float(bayesian_config.get('decay_factor', 0.97)),
+                benign_weight=float(bayesian_config.get('benign_weight', 0.006)),
+                impacted_success_discount=float(bayesian_config.get('impacted_success_discount', 0.3)),
+                failure_weight=float(bayesian_config.get('failure_weight', 1.4)),
+            )
 
         snapshot = self.risk_service.recalculate(db, triggered_incident_ids=[incident.id for incident in incidents])
         logger.info(
@@ -102,22 +114,9 @@ class EventPipeline:
             'detected_types': sorted({incident.detection_type for incident in incidents}),
         }
 
-    def _run_detection(self, db: Session, latest_timestamp) -> list[Any]:
-        config = ConfigService.get_config(db)
-        global_config = config['global_config']
-        detector_thresholds = dict(global_config.get('detector_thresholds', {}))
-        window_seconds = int(global_config.get('window_seconds', 60))
-
-        window_start = latest_timestamp - timedelta(seconds=window_seconds)
-        recent = db.scalars(
-            select(NetworkEvent)
-            .where(NetworkEvent.timestamp >= window_start)
-            .order_by(NetworkEvent.timestamp.asc())
-            .limit(3000)
-        ).all()
-
+    def _run_detection(self, detector_thresholds: dict[str, Any], batch_events: list[dict[str, Any]]) -> list[Any]:
         detector = TrafficRuleDetector(thresholds=detector_thresholds)
-        return detector.detect([self._event_to_dict(event) for event in recent])
+        return detector.detect(batch_events)
 
     @staticmethod
     def _to_model(event: TrafficEventIn, scenario: str | None = None) -> NetworkEvent:

@@ -9,6 +9,9 @@
 
 Проект честно позиционируется как **MVP-прототип**, а не production SIEM/IDS.
 
+Подробный документ для демонстрации и ответов на вопросы:
+- `docs/SYSTEM_EXPLAINER_RU.md`
+
 ## 1) Состав monorepo
 
 - `backend/` — FastAPI API + аналитика + логико-вероятностный движок + worker
@@ -123,6 +126,8 @@
 - repeating requests,
 - outbound/internal bytes,
 - entropy-score anomaly.
+
+Важно: в текущей версии детектор анализирует каждый импортированный/симулированный батч отдельно, чтобы прошлые запуски не искажали результаты нового прогона.
 
 ## 5) API
 
@@ -263,3 +268,8 @@ pytest -q
 - PCAP-парсинг упрощенный (packet-to-event),
 - нет multi-tenant RBAC и enterprise hardening.
 
+Параметры Bayesian-калибровки (в `global_config.bayesian`):
+- `decay_factor` — коэффициент забывания прошлых наблюдений,
+- `benign_weight` — вклад benign-трафика в успех защит,
+- `impacted_success_discount` — снижение benign-вклада для защит, связанных с инцидентом,
+- `failure_weight` — вес неуспехов (инцидентов) в posterior-обновлении.

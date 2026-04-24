@@ -39,13 +39,15 @@ class RiskService:
             for item in defenses
         ]
 
-        expected_damage = self._expected_damage(db)
+        assets = db.scalars(select(Asset).order_by(Asset.id.asc())).all()
+        expected_damage = self._expected_damage(assets)
         result = self.engine.compute(
             structure=structure,
             defenses=defense_inputs,
             acceptable_attack_probability=acceptable_attack_probability,
             expected_damage=expected_damage,
         )
+        asset_breakdown = self._asset_breakdown(assets, attack_probability=float(result['attack_probability']))
 
         snapshot = RiskSnapshot(
             protection_probability=float(result['protection_probability']),
@@ -61,6 +63,7 @@ class RiskService:
                 'coefficients': result['coefficients'],
                 'variables': result['variables'],
                 'structural_probability': result['structural_probability'],
+                'asset_breakdown': asset_breakdown,
             },
         )
 
@@ -100,8 +103,7 @@ class RiskService:
         return snapshot
 
     @staticmethod
-    def _expected_damage(db: Session) -> float:
-        assets = db.scalars(select(Asset)).all()
+    def _expected_damage(assets: list[Asset]) -> float:
         if not assets:
             return 100000.0
 
@@ -109,3 +111,40 @@ class RiskService:
         for asset in assets:
             damage += float(asset.damage_value) * float(asset.criticality)
         return damage
+
+    @staticmethod
+    def _asset_breakdown(assets: list[Asset], attack_probability: float) -> list[dict[str, float | str | int]]:
+        if not assets:
+            return []
+
+        breakdown: list[dict[str, float | str | int]] = []
+        for asset in assets:
+            weighted_damage = float(asset.damage_value) * float(asset.criticality)
+            asset_risk = attack_probability * weighted_damage
+            acceptable_risk = max(0.0, min(1.0, float(asset.acceptable_risk)))
+            ratio = attack_probability / max(1e-6, acceptable_risk)
+
+            status_color = 'green'
+            if ratio >= 1.0:
+                status_color = 'red'
+            elif ratio >= 0.75:
+                status_color = 'yellow'
+
+            breakdown.append(
+                {
+                    'asset_id': int(asset.id),
+                    'asset_name': str(asset.name),
+                    'asset_type': str(asset.asset_type),
+                    'criticality': float(asset.criticality),
+                    'damage_value': float(asset.damage_value),
+                    'weighted_damage': weighted_damage,
+                    'acceptable_risk': acceptable_risk,
+                    'attack_probability': attack_probability,
+                    'asset_risk': asset_risk,
+                    'risk_ratio': ratio,
+                    'status_color': status_color,
+                }
+            )
+
+        breakdown.sort(key=lambda item: float(item['asset_risk']), reverse=True)
+        return breakdown

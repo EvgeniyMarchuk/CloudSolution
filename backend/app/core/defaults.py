@@ -9,6 +9,12 @@ DEFAULT_GLOBAL_CONFIG: dict[str, object] = {
         'warning_risk_ratio': 0.75,
         'critical_risk_ratio': 1.0,
     },
+    'bayesian': {
+        'decay_factor': 0.97,
+        'benign_weight': 0.006,
+        'impacted_success_discount': 0.3,
+        'failure_weight': 1.4,
+    },
     'detector_thresholds': {
         'port_scan_ports': 18,
         'port_scan_failed_connections': 8,

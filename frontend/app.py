@@ -17,9 +17,16 @@ st.set_page_config(page_title='University Cluster Risk Monitor', layout='wide')
 st.title('University Cluster Risk Monitor')
 st.caption('Логико-вероятностный прототип мониторинга сетевого риска')
 
+if 'refresh_token' not in st.session_state:
+    st.session_state['refresh_token'] = 0
+
+
+def bump_refresh_token() -> None:
+    st.session_state['refresh_token'] += 1
+
 
 @st.cache_data(ttl=5)
-def api_get(path: str) -> Any:
+def api_get(path: str, refresh_token: int) -> Any:
     response = requests.get(f'{API_BASE_URL}{path}', timeout=20)
     response.raise_for_status()
     return response.json()
@@ -43,7 +50,8 @@ def run_simulation(scenario: str) -> None:
         st.sidebar.success(
             f"Сценарий '{scenario}' выполнен: событий={result['ingested_events']}, инцидентов={result['generated_incidents']}"
         )
-        api_get.clear()
+        bump_refresh_token()
+        st.rerun()
     except Exception as exc:  # pragma: no cover - UI execution path
         st.sidebar.error(f'Ошибка симуляции: {exc}')
 
@@ -53,13 +61,19 @@ with st.sidebar:
     st.write(f'API: `{API_BASE_URL}`')
 
     if st.button('Обновить данные', use_container_width=True):
-        api_get.clear()
+        # Fresh risk snapshot + cache-busting token to force all panels to pull newest data.
+        try:
+            api_post('/recalculate')
+        except Exception:
+            pass
+        bump_refresh_token()
         st.rerun()
 
     if st.button('Пересчитать риск', use_container_width=True):
         try:
             api_post('/recalculate')
-            api_get.clear()
+            bump_refresh_token()
+            st.rerun()
             st.success('Пересчёт выполнен')
         except Exception as exc:  # pragma: no cover - UI execution path
             st.error(f'Ошибка: {exc}')
@@ -78,19 +92,54 @@ with st.sidebar:
 
 
 try:
-    current_risk = api_get('/risk/current')['snapshot']
-    risk_history = api_get('/risk/history?limit=120')['items']
-    events_payload = api_get('/events?limit=300&include_incidents=true')
-    alerts = api_get('/alerts?limit=200')['items']
-    assets = api_get('/assets')
-    defenses = api_get('/defenses')['items']
-    config_payload = api_get('/config')
+    refresh_token = st.session_state['refresh_token']
+    current_risk = api_get('/risk/current', refresh_token)['snapshot']
+    risk_history = api_get('/risk/history?limit=120', refresh_token)['items']
+    events_payload = api_get('/events?limit=300&include_incidents=true', refresh_token)
+    alerts = api_get('/alerts?limit=200', refresh_token)['items']
+    assets = api_get('/assets', refresh_token)
+    defenses = api_get('/defenses', refresh_token)['items']
+    config_payload = api_get('/config', refresh_token)
 except Exception as exc:  # pragma: no cover - UI execution path
     st.error(f'Не удалось загрузить данные из API: {exc}')
     st.stop()
 
 network_events = events_payload['network_events']
 incidents = events_payload['incidents']
+asset_breakdown = current_risk.get('notes', {}).get('asset_breakdown', [])
+
+if not asset_breakdown and assets:
+    current_attack_probability = float(current_risk.get('attack_probability', 0.0))
+    fallback: list[dict[str, Any]] = []
+    for asset in assets:
+        weighted_damage = float(asset['damage_value']) * float(asset['criticality'])
+        acceptable_risk = max(0.0, min(1.0, float(asset['acceptable_risk'])))
+        risk_ratio = current_attack_probability / max(1e-6, acceptable_risk)
+        status_color = 'green'
+        if risk_ratio >= 1.0:
+            status_color = 'red'
+        elif risk_ratio >= 0.75:
+            status_color = 'yellow'
+
+        fallback.append(
+            {
+                'asset_id': int(asset['id']),
+                'asset_name': str(asset['name']),
+                'asset_type': str(asset['asset_type']),
+                'criticality': float(asset['criticality']),
+                'damage_value': float(asset['damage_value']),
+                'weighted_damage': weighted_damage,
+                'acceptable_risk': acceptable_risk,
+                'attack_probability': current_attack_probability,
+                'asset_risk': current_attack_probability * weighted_damage,
+                'risk_ratio': risk_ratio,
+                'status_color': status_color,
+            }
+        )
+
+    asset_breakdown = sorted(fallback, key=lambda item: float(item['asset_risk']), reverse=True)
+
+asset_breakdown_by_id = {int(item['asset_id']): item for item in asset_breakdown if item.get('asset_id') is not None}
 
 risk_color = current_risk['status_color']
 
@@ -163,6 +212,43 @@ with tab_dashboard:
                 st.write(f"Критичность: `{asset['criticality']}`")
                 st.write(f"Ущерб: `{asset['damage_value']}`")
                 st.write(f"Допустимый риск: `{asset['acceptable_risk']}`")
+                detail = asset_breakdown_by_id.get(int(asset['id']))
+                if detail:
+                    st.write(f"Текущий риск актива: `{float(detail['asset_risk']):.2f}`")
+                    st.write(f"Статус актива: `{detail['status_color']}`")
+
+    st.subheader('Риск по активам')
+    if asset_breakdown:
+        asset_df = pd.DataFrame(asset_breakdown)
+        asset_df = asset_df.sort_values('asset_risk', ascending=False)
+        st.caption('Формула: asset_risk = P_attack * damage_value * criticality')
+
+        st.dataframe(
+            asset_df[
+                [
+                    'asset_name',
+                    'asset_type',
+                    'asset_risk',
+                    'weighted_damage',
+                    'attack_probability',
+                    'acceptable_risk',
+                    'risk_ratio',
+                    'status_color',
+                ]
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        fig_asset = px.bar(
+            asset_df,
+            x='asset_name',
+            y='asset_risk',
+            color='status_color',
+            title='Текущий риск по активам',
+            hover_data=['weighted_damage', 'attack_probability', 'acceptable_risk', 'risk_ratio'],
+        )
+        st.plotly_chart(fig_asset, use_container_width=True)
 
 with tab_incidents:
     st.subheader('Активные и исторические инциденты')
@@ -254,7 +340,7 @@ with tab_config:
                 },
             )
             st.success('Конфигурация сохранена')
-            api_get.clear()
+            bump_refresh_token()
             st.json(updated)
         except Exception as exc:  # pragma: no cover - UI execution path
             st.error(f'Не удалось сохранить конфиг: {exc}')

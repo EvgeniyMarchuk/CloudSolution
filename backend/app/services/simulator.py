@@ -65,9 +65,10 @@ class TrafficSimulator:
                     'syn_count': 1,
                     'ack_count': 1,
                     'rst_count': 0,
-                    'failed_connections': 1 if self.random.random() < 0.03 else 0,
-                    'request_signature': f'{service}-ok-{self.random.randint(1, 20)}',
-                    'entropy_score': round(self.random.uniform(1.1, 2.5), 3),
+                    'failed_connections': 1 if self.random.random() < 0.01 else 0,
+                    # Near-unique signatures emulate healthy diversified requests.
+                    'request_signature': f'{service}-ok-{i}-{self.random.randint(1000, 9999)}',
+                    'entropy_score': round(self.random.uniform(1.0, 2.1), 3),
                     'is_internal_source': True,
                     'is_internal_destination': True,
                     'scenario': 'normal',
