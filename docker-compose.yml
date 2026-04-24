@@ -1,0 +1,63 @@
+version: '3.9'
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: cloud-risk-db
+    environment:
+      POSTGRES_DB: cloud_risk
+      POSTGRES_USER: cloud
+      POSTGRES_PASSWORD: cloud
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U cloud -d cloud_risk']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+    container_name: cloud-risk-backend
+    environment:
+      DATABASE_URL: postgresql+psycopg2://cloud:cloud@db:5432/cloud_risk
+      LOG_LEVEL: INFO
+      WORKER_INTERVAL_SEC: 20
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - '8000:8000'
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build:
+      context: ./backend
+    container_name: cloud-risk-worker
+    environment:
+      DATABASE_URL: postgresql+psycopg2://cloud:cloud@db:5432/cloud_risk
+      LOG_LEVEL: INFO
+      WORKER_INTERVAL_SEC: 20
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head && python -m app.worker.main"
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: cloud-risk-frontend
+    environment:
+      API_BASE_URL: http://backend:8000
+    depends_on:
+      - backend
+    ports:
+      - '8501:8501'
+
+volumes:
+  postgres_data:

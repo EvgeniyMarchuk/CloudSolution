@@ -1,0 +1,52 @@
+global_config:
+  window_seconds: 60
+  acceptable_attack_probability: 0.18
+  alert_thresholds:
+    warning_risk_ratio: 0.75
+    critical_risk_ratio: 1.0
+  detector_thresholds:
+    port_scan_ports: 18
+    port_scan_failed_connections: 8
+    bruteforce_failures: 20
+    bruteforce_attempts: 30
+    ddos_packet_rate: 450
+    ddos_syn_ratio: 0.62
+    dns_spike_requests: 60
+    dns_entropy: 3.2
+    lateral_unique_hosts: 8
+    lateral_failed: 10
+    exfil_bytes: 850000
+    exfil_entropy: 4.0
+    internal_anomaly_bytes: 450000
+  internal_cidrs:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+
+risk_model:
+  logical_structure:
+    type: AND
+    children:
+      - type: OR
+        children:
+          - defense: fw
+          - defense: ids_ips
+      - type: OR
+        children:
+          - defense: auth_hardening
+          - defense: rate_limit
+      - type: OR
+        children:
+          - defense: dns_protection
+          - defense: anomaly_monitor
+      - type: OR
+        children:
+          - defense: segmentation
+          - defense: endpoint_edr
+      - type: OR
+        children:
+          - defense: dlp
+          - defense: backup_ir
+  notes: >
+    Barrier-chain logical probabilistic model for university cluster. Each barrier group
+    should contain at least one effective defense function.
